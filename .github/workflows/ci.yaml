@@ -5,6 +5,10 @@ on:
       - main
   pull_request:
     types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   lint:
     name: Lint
@@ -39,3 +43,12 @@ jobs:
           pip install '.[dev]'
       - name: Run tests
         run: pytest -v
+
+  a831-canary:
+    name: A831 canary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: A831 OIDC to clingen-dev read-only gates
+        run: python3 .github/scripts/a831_canary.py
