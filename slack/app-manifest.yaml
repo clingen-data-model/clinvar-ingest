@@ -1,0 +1,19 @@
+# Slack app manifest for the app the clinvar-ingest jobs post status messages
+# through. See README.md in this directory.
+display_information:
+  name: clinvar-ingest-notifier
+  description: Posts clinvar-ingest pipeline status messages.
+features:
+  bot_user:
+    display_name: clinvar-ingest-notifier
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      # The jobs only call chat.postMessage, to channels the bot is a member of
+      - chat:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  # Expiring tokens would need refreshing, which the jobs don't do
+  token_rotation_enabled: false

@@ -83,3 +83,7 @@ A failure after the claim is reported once, with the statement that deletes the 
 `deploy-job.sh` deploys it like the other jobs, with an `instance_name` containing `vrsify` (see the script). It builds the image with the `vrsify` dependencies as `vrsify-<release tag>`, next to the other jobs' `workflow-py-<release tag>`, and the Batch jobs run that same image. `VRSIFY_MIN_RELEASE_DATE` is a fixed cutoff chosen at deployment: releases before it were translated outside this pipeline. `CLINVAR_INGEST_REFGET_STORE` names the store the Batch jobs read; the deploy workflow sets it, and the dispatcher passes it on to each job. Its Cloud Scheduler job is created paused.
 
 With `VRSIFY_SLACK=true`, posts go to the `CLINVAR_INGEST_SLACK_CHANNEL` channel: the dispatcher reports a release scheduled, completed, or not retried, and the Batch job reports starting, writing its output, and its own errors. The Batch job reads the token from the `clinvar-ingest-slack-token` secret at run time, so its value is not part of the job definition.
+
+# Slack notifications
+
+The jobs post status messages to Slack. See [slack/README.md](slack/README.md) for the app, its configuration, and how to turn messages off.
