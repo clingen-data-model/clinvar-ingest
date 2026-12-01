@@ -79,7 +79,7 @@ flowchart TB
     end
 
     WEB -- "POST local_key" --> FN
-    FN -- "SELECT id<br/>WHERE prefix_key = local_key" --> TBL
+    TBL -- "SELECT id<br/>WHERE prefix_key = local_key" --> FN
     FN -. "SCV accession, or 400" .-> WEB
 
     classDef focus stroke-width:3px
