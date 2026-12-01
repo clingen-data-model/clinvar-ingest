@@ -46,11 +46,11 @@ $ clinvar-ingest create-tables \
     --path outputs/2023-10-07
 ```
 
-# Step 06: the production SCV lookup table
+# Step 06: the SCV lookup table
 
 The stored procedures step runs once a release is loaded into BigQuery. Its Cloud Run job, `stored-procedures` (`misc/bin/stored-procedures-workflow.py`), runs every 15 minutes in `clingen-dev`. For each release that `processing_history` shows is ready, it runs the calls in `clinvar_ingest/cloud/bigquery/stored_procedures.py`, starting with `CALL clinvar_ingest.dataset_preparation(<dataset>)`. That procedure and the six steps it calls are maintained in [clinvar-ingest-bq-tools](https://github.com/clingen-data-model/clinvar-ingest-bq-tools/blob/main/docs/sql-scripts/dataset-preparation.md).
 
-Step 06, [`clinvar_ingest.refresh_scv_lookup`](https://github.com/clingen-data-model/clinvar-ingest-bq-tools/blob/main/scripts/dataset-preparation/06-refresh_scv_lookup-proc.sql), is the only step that writes outside `clingen-dev`. It rebuilds `clingen-dx.clinvar_qa.scv_lookup` in the production project from the release's `clinical_assertion` and `submitter` tables. The table holds every SCV whose `local_key` starts with a UUID, the form the VCI uses when it submits to ClinVar:
+Step 06, [`clinvar_ingest.refresh_scv_lookup`](https://github.com/clingen-data-model/clinvar-ingest-bq-tools/blob/main/scripts/dataset-preparation/06-refresh_scv_lookup-proc.sql), rebuilds `clingen-dev.clinvar_submitter.scv_lookup` from the release's `clinical_assertion` and `submitter` tables. The table holds every SCV whose `local_key` starts with a UUID, the form the VCI uses when it submits to ClinVar:
 
 | column | contents |
 |---|---|
@@ -59,26 +59,25 @@ Step 06, [`clinvar_ingest.refresh_scv_lookup`](https://github.com/clingen-data-m
 | `id` | the SCV accession |
 | `current_name` | the submitter's name |
 
-The ClinVarSCV function in [clinvar-submitter](https://github.com/clingen-data-model/clinvar-submitter#scv-lookup-service-clinvarscv) reads this table to turn a VCI interpretation's UUID into its SCV accession.
+The ClinVarSCV function in [clinvar-submitter](https://github.com/clingen-data-model/clinvar-submitter#scv-lookup-service-clinvarscv) reads this table to turn a VCI interpretation's UUID into its SCV accession. The function runs in the production project, `clingen-dx`, and reads the table across projects.
 
 ```mermaid
 flowchart TB
-    subgraph DEV["clingen-dev: clinvar-ingest pipeline"]
+    subgraph DEV["clingen-dev"]
         SCHED["Cloud Scheduler<br/>every 15 minutes"] --> JOB["Cloud Run job<br/>stored-procedures"]
         PH[("processing_history")] -- "releases ready" --> JOB
         JOB -- "CALL dataset_preparation(dataset)" --> S0105
         subgraph PREP["dataset_preparation, from clinvar-ingest-bq-tools"]
             S0105["steps 01 to 05"] --> S06["step 06<br/>refresh_scv_lookup"]
         end
+        S06 == "CREATE OR REPLACE TABLE<br/>from the release's clinical_assertion<br/>and submitter tables" ==> TBL[("clinvar_submitter.scv_lookup")]
     end
 
     subgraph DX["clingen-dx: production"]
-        TBL[("clinvar_qa.scv_lookup")]
         FN["ClinVarSCV<br/>function clinvarscv"]
         WEB["clinvar-submitter<br/>web service"]
     end
 
-    S06 == "CREATE OR REPLACE TABLE<br/>from the release's clinical_assertion<br/>and submitter tables" ==> TBL
     WEB -- "POST local_key" --> FN
     FN -- "SELECT id<br/>WHERE prefix_key = local_key" --> TBL
     FN -. "SCV accession, or 400" .-> WEB
@@ -88,7 +87,8 @@ flowchart TB
 ```
 
 - `CREATE OR REPLACE TABLE` replaces the whole table, so it holds the SCVs of whichever release most recently went through dataset preparation. Reprocessing an older release replaces it with that release's SCVs.
-- The job runs as the pipeline's service account in `clingen-dev`, which needs write access to the `clingen-dx:clinvar_qa` dataset. That grant is made on the dataset itself and is not yet managed in the ClinGen architecture repo's Terraform. Without it, step 06's `CALL` fails, the release's stored procedures step fails, and ClinVarSCV keeps serving the last table written.
+- The job runs as the pipeline's service account, `clinvar-ingest-pipeline@clingen-dev`, which writes the table through its access to its own project. Nothing in the pipeline writes to `clingen-dx`.
+- The `clinvar_submitter` dataset and its one read grant, to the function's service account `clinvarscv-runtime@clingen-dx`, are managed in the ClinGen architecture repo's Terraform (`terraform/dev/bigquery.tf`). If step 06 fails, the release's stored procedures step fails, and ClinVarSCV keeps serving the last table written.
 
 # Translating variation_identity expressions to VRS (vrsify)
 
