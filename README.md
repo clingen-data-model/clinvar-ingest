@@ -64,29 +64,24 @@ The ClinVarSCV function in [clinvar-submitter](https://github.com/clingen-data-m
 ```mermaid
 flowchart TB
     subgraph DEV["clingen-dev: clinvar-ingest pipeline"]
-        SCHED["Cloud Scheduler: stored-procedures<br/>every 15 minutes"]
-        PH[("clinvar_ingest.processing_history")]
-        JOB["Cloud Run job: stored-procedures<br/>misc/bin/stored-procedures-workflow.py"]
-        REL[("release dataset clinvar_YYYY_MM_DD_vX_X_X<br/>clinical_assertion, submitter")]
-        subgraph PREP["CALL clinvar_ingest.dataset_preparation(dataset)<br/>procedures from clinvar-ingest-bq-tools"]
-            S01["01 normalize_dataset"] --> S02["02 validate_dataset"] --> S03["03 scv_summary"] --> S04["04 single_gene_variation"] --> S05["05 gc_scv_obs"] --> S06["06 refresh_scv_lookup"]
+        SCHED["Cloud Scheduler<br/>every 15 minutes"] --> JOB["Cloud Run job<br/>stored-procedures"]
+        PH[("processing_history")] -- "releases ready" --> JOB
+        JOB -- "CALL dataset_preparation(dataset)" --> S0105
+        subgraph PREP["dataset_preparation, from clinvar-ingest-bq-tools"]
+            S0105["steps 01 to 05"] --> S06["step 06<br/>refresh_scv_lookup"]
         end
-        SCHED --> JOB
-        PH -- "releases ready for<br/>stored procedures" --> JOB
-        JOB --> PREP
-        REL -- "SCVs whose local_key<br/>starts with a UUID" --> S06
     end
 
     subgraph DX["clingen-dx: production"]
-        TBL[("clinvar_qa.scv_lookup<br/>prefix_key, local_key, id, current_name")]
-        FN["ClinVarSCV<br/>Cloud Function clinvarscv, gen2, us-central1<br/>entry point findByLocalKey"]
-        WEB["clinvar-submitter web service"]
+        TBL[("clinvar_qa.scv_lookup")]
+        FN["ClinVarSCV<br/>function clinvarscv"]
+        WEB["clinvar-submitter<br/>web service"]
     end
 
-    S06 == "CREATE OR REPLACE TABLE<br/>whole table, every release" ==> TBL
-    WEB -- "POST local_key to SCV_SERVICE_URL" --> FN
-    FN -- "SELECT id WHERE prefix_key = local_key" --> TBL
-    FN -. "SCV accession, or 400 unless<br/>exactly one row matches" .-> WEB
+    S06 == "CREATE OR REPLACE TABLE<br/>from the release's clinical_assertion<br/>and submitter tables" ==> TBL
+    WEB -- "POST local_key" --> FN
+    FN -- "SELECT id<br/>WHERE prefix_key = local_key" --> TBL
+    FN -. "SCV accession, or 400" .-> WEB
 
     classDef focus stroke-width:3px
     class S06,TBL,FN focus
