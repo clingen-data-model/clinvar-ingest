@@ -46,6 +46,50 @@ $ clinvar-ingest create-tables \
     --path outputs/2023-10-07
 ```
 
+# Step 06: the SCV lookup table
+
+The stored procedures step runs once a release is loaded into BigQuery. Its Cloud Run job, `stored-procedures` (`misc/bin/stored-procedures-workflow.py`), runs every 15 minutes in `clingen-dev`. For each release that `processing_history` shows is ready, it runs the calls in `clinvar_ingest/cloud/bigquery/stored_procedures.py`, starting with `CALL clinvar_ingest.dataset_preparation(<dataset>)`. That procedure and the six steps it calls are maintained in [clinvar-ingest-bq-tools](https://github.com/clingen-data-model/clinvar-ingest-bq-tools/blob/main/docs/sql-scripts/dataset-preparation.md).
+
+Step 06, [`clinvar_ingest.refresh_scv_lookup`](https://github.com/clingen-data-model/clinvar-ingest-bq-tools/blob/main/scripts/dataset-preparation/06-refresh_scv_lookup-proc.sql), rebuilds `clingen-dev.clinvar_submitter.scv_lookup` from the release's `clinical_assertion` and `submitter` tables. The table holds every SCV whose `local_key` starts with a UUID, the form the VCI uses when it submits to ClinVar:
+
+| column | contents |
+|---|---|
+| `prefix_key` | the UUID at the start of `local_key` |
+| `local_key` | the submitter's full local key |
+| `id` | the SCV accession |
+| `current_name` | the submitter's name |
+
+The ClinVarSCV function in [clinvar-submitter](https://github.com/clingen-data-model/clinvar-submitter#scv-lookup-service-clinvarscv) reads this table to turn a VCI interpretation's UUID into its SCV accession. The function runs in the production project, `clingen-dx`, and reads the table across projects.
+
+```mermaid
+flowchart TB
+    subgraph DEV["clingen-dev"]
+        SCHED["Cloud Scheduler<br/>every 15 minutes"] --> JOB["Cloud Run job<br/>stored-procedures"]
+        PH[("processing_history")] -- "releases ready" --> JOB
+        JOB -- "CALL dataset_preparation(dataset)" --> S0105
+        subgraph PREP["dataset_preparation, from clinvar-ingest-bq-tools"]
+            S0105["steps 01 to 05"] --> S06["step 06<br/>refresh_scv_lookup"]
+        end
+        S06 == "CREATE OR REPLACE TABLE<br/>from the release's clinical_assertion<br/>and submitter tables" ==> TBL[("clinvar_submitter.scv_lookup")]
+    end
+
+    subgraph DX["clingen-dx: production"]
+        FN["ClinVarSCV<br/>function clinvarscv"]
+        WEB["clinvar-submitter<br/>web service"]
+    end
+
+    WEB -- "POST local_key" --> FN
+    TBL -- "SELECT id<br/>WHERE prefix_key = local_key" --> FN
+    FN -. "SCV accession, or 400" .-> WEB
+
+    classDef focus stroke-width:3px
+    class S06,TBL,FN focus
+```
+
+- `CREATE OR REPLACE TABLE` replaces the whole table, so it holds the SCVs of whichever release most recently went through dataset preparation. Reprocessing an older release replaces it with that release's SCVs.
+- The job runs as the pipeline's service account, `clinvar-ingest-pipeline@clingen-dev`, which writes the table through its access to its own project. Nothing in the pipeline writes to `clingen-dx`.
+- The `clinvar_submitter` dataset and its one read grant, to the function's service account `clinvarscv-runtime@clingen-dx`, are managed in the ClinGen architecture repo's Terraform (`terraform/dev/bigquery.tf`). If step 06 fails, the release's stored procedures step fails, and ClinVarSCV keeps serving the last table written.
+
 # Translating variation_identity expressions to VRS (vrsify)
 
 `vrsify` reads a `variation_identity` export (`gs://clinvar-gkm/YYYY-MM-DD/dev/vi.jsonl.gz`) and writes one line per input record, `{"in": <record>, "out": <VRS object>}`, translating genomic expressions (SPDI, gnomAD, and HGVS `g.`/`m.`) with [vrs-python](https://github.com/ga4gh/vrs-python) against a [RefgetStore](https://refgenie.org/refget/refgetstore-explained/) of genomic sequences. Records that are not translated get `{"errors": ...}` saying why, as failed translations do: transcript and protein expressions, and Allele or copy number records with no source expression. Records of classes vrsify does not translate (`Unknown`, `Not Available`, `Haplotype`) get a null `out`. Translation uses only the RefgetStore: UTA and NCBI sequence fetching are disabled in the translation workers, so a record whose translation would need either, or a sequence missing from the store, gets an `errors` row. A `.provenance.json` file is written beside the output.
