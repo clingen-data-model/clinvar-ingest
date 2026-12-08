@@ -3,13 +3,14 @@
 # This script is the main entrypoint for the execution of BigQuery
 # stored procedures against on or more datasets in the ingestion workflow.
 
+import datetime
 import logging
 import sys
 
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
-from clinvar_ingest.cloud.bigquery import gene_reference, processing_history
+from clinvar_ingest.cloud.bigquery import diff_tables, gene_reference, processing_history
 from clinvar_ingest.cloud.bigquery.stored_procedures import execute_all
 from clinvar_ingest.config import get_stored_procedures_env
 from clinvar_ingest.slack import send_slack_message
@@ -248,6 +249,7 @@ for idx, row in enumerate(rows_to_ingest):
                 f"release date. Refusing to run the stored procedures."
             )
 
+        sp_started_at = datetime.datetime.now(datetime.UTC)
         result = execute_all(
             client=_get_bq_client(),
             project_id=env.bq_dest_project,
@@ -302,6 +304,33 @@ for idx, row in enumerate(rows_to_ingest):
         _logger.error(msg)
         send_slack_message(msg)
         raise e
+
+    # dataset_diff_on reports success even when a table's diff fails, so check
+    # that it rebuilt every diff_* table. Only warn: clinvar-gkm's gkm_* procedures
+    # build in full when a table is missing, and failing here would pause every
+    # later release (clinvar-gkm ADR 0017). With no baseline release it writes no
+    # diff tables, so there is nothing to check.
+    if base_schema is None:
+        _logger.info(f"No baseline release before {release_date}, so dataset_diff_on wrote no diff tables")
+    else:
+        try:
+            not_rebuilt = diff_tables.diff_tables_not_rebuilt(
+                client=_get_bq_client(),
+                project=env.bq_dest_project,
+                dataset=dataset_id,
+                since=sp_started_at,
+            )
+            if not_rebuilt:
+                msg = diff_tables.alert_message(release_date, dataset_id, not_rebuilt)
+                _logger.warning(msg)
+                send_slack_message(msg)
+        except Exception as e:  # noqa: BLE001 - a failed check only warns, never fails the job
+            msg = (
+                f"WARNING: could not check the diff_* tables for release dated {release_date} "
+                f"in {dataset_id}; this job continues. Check them before clinvar-gkm's release. Error: {e}"
+            )
+            _logger.warning(msg)
+            send_slack_message(msg)
 
     # Incremental variation_identity export, replicating clinvar-gkm's
     # src/scripts/export-vi-table-to-gcs.sh (its default, incremental mode) so
