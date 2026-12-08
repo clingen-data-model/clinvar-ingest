@@ -30,9 +30,11 @@ _logger = logging.getLogger("clinvar_ingest")
 # `dataset_diff_on` builds the {release}.diff_* tables. variation_identity does not
 # read them; clinvar-gkm's downstream gkm_* procedures do (gkm_scv_changed,
 # gkm_rcvvcv_changed, gkm_catvar), and each of those falls back to a full build
-# when one of its diff tables is missing. dataset_diff_required catches each
-# table's diff error and reports SKIPPED while still returning success, so a
-# failed diff cannot fail this job. It is idempotent (CREATE OR REPLACE).
+# when one of its diff tables is missing. dataset_diff_required drops each table's
+# diff_<table>, then catches its diff error and reports SKIPPED while still
+# returning success, so a failed diff leaves the table missing and cannot fail
+# this job. stored-procedures-workflow.py then checks the tables and posts a Slack
+# warning for any that are missing or were not rebuilt (clinvar-gkm ADR 0017).
 #
 # variation_identity is the FULL rebuild, not variation_identity_incremental
 # (clinvar-gkm ADR 0016, issue #317). The incremental build carried the prior
