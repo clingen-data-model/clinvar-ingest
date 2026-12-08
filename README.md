@@ -90,6 +90,17 @@ flowchart TB
 - The job runs as the pipeline's service account, `clinvar-ingest-pipeline@clingen-dev`, which writes the table through its access to its own project. Nothing in the pipeline writes to `clingen-dx`.
 - The `clinvar_submitter` dataset and its one read grant, to the function's service account `clinvarscv-runtime@clingen-dx`, are managed in the ClinGen architecture repo's Terraform (`terraform/dev/bigquery.tf`). If step 06 fails, the release's stored procedures step fails, and ClinVarSCV keeps serving the last table written.
 
+# variation_identity and its export
+
+After `dataset_preparation` and the temporal and tracker procedures, the stored procedures job runs two procedures from [clinvar-gkm](https://github.com/clingen-data-model/clinvar-gkm/tree/main/src/procedures) on the release:
+
+1. `dataset_diff_on(<date>)` writes the release's `diff_*` tables, one per ClinVar table, against the previous release. clinvar-gkm's downstream `gkm_*` procedures read them. If any of their diff tables is missing, they build everything in full.
+2. `variation_identity(<date>, false)` rebuilds `variation_identity`, `variation_loc`, `variation_hgvs` and `variation_xref` in full from the release's own tables.
+
+The job does not call `variation_identity_incremental`. That build copied the previous release's rows forward for unchanged variations, and nothing checked that the same version of the procedure had produced them. After a change to the procedure, the copied rows kept the old output. They also matched the previous release exactly, so they were never exported to be translated again. The full rebuild costs about one more minute and 0.06 TiB per release. See clinvar-gkm [ADR 0016](https://github.com/clingen-data-model/clinvar-gkm/blob/main/docs/decisions/0016-variation-identity-full-rebuild.md).
+
+The job then exports only what changed. `variation_vrs_changed(<date>)` compares the new `variation_identity` with the previous release's, row by row, and the job writes the changed rows to `gs://clinvar-gkm/YYYY-MM-DD/dev/vi.jsonl.gz` for vrsify. Both tables are built in full, so any changed row is exported, whether ClinVar changed it or a new version of the procedure did. When there is no previous release to compare with, the export holds every variation. A failed export does not stop the job from processing later releases, but the job exits with an error at the end.
+
 # Translating variation_identity expressions to VRS (vrsify)
 
 `vrsify` reads a `variation_identity` export (`gs://clinvar-gkm/YYYY-MM-DD/dev/vi.jsonl.gz`) and writes one line per input record, `{"in": <record>, "out": <VRS object>}`, translating genomic expressions (SPDI, gnomAD, and HGVS `g.`/`m.`) with [vrs-python](https://github.com/ga4gh/vrs-python) against a [RefgetStore](https://refgenie.org/refget/refgetstore-explained/) of genomic sequences. Records that are not translated get `{"errors": ...}` saying why, as failed translations do: transcript and protein expressions, and Allele or copy number records with no source expression. Records of classes vrsify does not translate (`Unknown`, `Not Available`, `Haplotype`) get a null `out`. Translation uses only the RefgetStore: UTA and NCBI sequence fetching are disabled in the translation workers, so a record whose translation would need either, or a sequence missing from the store, gets an `errors` row. A `.provenance.json` file is written beside the output.
