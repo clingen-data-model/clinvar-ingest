@@ -1,3 +1,7 @@
+import gzip
+import json
+from pathlib import Path
+
 import pytest
 
 from clinvar_ingest.vrsify.translate import is_genomic, translate_record
@@ -189,3 +193,30 @@ def test_a_slack_message_that_cannot_be_sent_does_not_fail_the_run(monkeypatch):
 
     monkeypatch.setattr(slack, "send_slack_message", fail)
     runner.notify("vrsify output written", slack=True)
+
+
+# What BigQuery's extract_table writes for an empty variation_identity extract
+# (NEWLINE_DELIMITED_JSON, GZIP), as the stored-procedures workflow runs it for a
+# release in which no variation changed: an empty gzip member, not a 0-byte object.
+BIGQUERY_EMPTY_EXTRACT = bytes.fromhex("1f8b080000000000000003000000000000000000")
+
+
+@pytest.mark.parametrize("content", [BIGQUERY_EMPTY_EXTRACT, b""], ids=["bigquery-empty-extract", "zero-bytes"])
+def test_an_export_with_no_records_translates_to_an_empty_output(tmp_path, monkeypatch, content):
+    from clinvar_ingest.vrsify import runner
+
+    monkeypatch.setattr(runner, "notify", lambda _message, _slack: None)
+    # A local store that is never read: with no records, no worker starts
+    monkeypatch.setattr(runner, "prepare_store", lambda _store, _work: (str(tmp_path / "store"), {}))
+    input_path = tmp_path / "vi.jsonl.gz"
+    input_path.write_bytes(content)
+    output_path = tmp_path / "vi-vrs-python.jsonl.gz"
+
+    provenance = runner.vrsify(str(input_path), str(output_path), "store", workers=1, work_dir=str(tmp_path / "work"))
+
+    assert provenance["records"] == 0
+    assert provenance["inputs"] == [{"uri": str(input_path.resolve()), "size": len(content)}]
+    with gzip.open(output_path, "rt") as f:
+        assert f.read() == ""
+    written = json.loads(Path(runner.provenance_uri(str(output_path))).read_text())
+    assert written["records"] == 0

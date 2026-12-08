@@ -414,12 +414,9 @@ for idx, row in enumerate(rows_to_ingest):
         if changed_count == 0:
             zero_msg = (
                 f"NOTE: ZERO variations changed for release dated {release_date} "
-                f"(0 of {total_count}). The export is still being written, since a "
-                f"missing object would break clinvar-gkm's vrsify.sh outright, and "
-                f"vrs-to-bq-table.sh's count check treats an empty changed set as "
-                f"'clone the baseline unchanged'. Whether that script can actually "
-                f"read an empty gzip export has NOT been verified - check "
-                f"{vi_gs_url} before relying on gkm_vrs for {release_date}. This "
+                f"(0 of {total_count}). The export is still written, as an empty file: "
+                f"vrsify translates it to an empty output, and clinvar-gkm's gkm_vrs "
+                f"load then copies the previous release's gkm_vrs unchanged. This "
                 f"normally means a re-ingest of a release identical to its "
                 f"predecessor; investigate if that is not expected."
             )
@@ -427,7 +424,9 @@ for idx, row in enumerate(rows_to_ingest):
             send_slack_message(zero_msg)
 
         # 4. Extract the changed set as a single file. Deliberately not a
-        # wildcard URI: clinvar-gkm's vrsify.sh reads exactly this one object.
+        # wildcard URI: the clinvar-ingest-vrsify job reads exactly this one object.
+        # For an empty table BigQuery writes an empty gzip (20 bytes), which vrsify
+        # translates to an empty output (test_vrsify.py).
         job_config = bigquery.ExtractJobConfig(
             destination_format=bigquery.DestinationFormat.NEWLINE_DELIMITED_JSON, compression=bigquery.Compression.GZIP
         )
@@ -471,7 +470,7 @@ for idx, row in enumerate(rows_to_ingest):
             f"overridden for this deployment, copy the result to the URL above. "
             f"Do NOT use its --full flag as a "
             f"substitute: that writes sharded vi-*.jsonl.gz objects instead, "
-            f"and clinvar-gkm's vrsify.sh reads only vi.jsonl.gz. "
+            f"and the clinvar-ingest-vrsify job reads only vi.jsonl.gz. "
             f"Error: {e}"
         )
         _logger.error(error_msg)
