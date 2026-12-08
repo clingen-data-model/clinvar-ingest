@@ -27,23 +27,26 @@ from google.cloud.bigquery.table import RowIterator
 
 _logger = logging.getLogger("clinvar_ingest")
 
-# `dataset_diff_on` builds the {release}.diff_* driver tables and MUST run before
-# variation_identity_incremental: the guard in variation_identity_build only checks
-# that diff_variation, diff_clinical_assertion and diff_clinical_assertion_variation
-# *exist* and silently falls back to a full rebuild when they do not. It is
-# idempotent (CREATE OR REPLACE). Note dataset_diff_all isolates each of its 19
-# table diffs in `EXCEPTION WHEN ERROR THEN SELECT 'SKIPPED ...'` and still returns
-# success, so a missing diff table cannot fail this job - if a guard table is the
-# skipped one, the build silently rebuilds fully while everything reports success.
+# `dataset_diff_on` builds the {release}.diff_* tables. variation_identity does not
+# read them; clinvar-gkm's downstream gkm_* procedures do (gkm_scv_changed,
+# gkm_rcvvcv_changed, gkm_catvar), and each of those falls back to a full build
+# when one of its diff tables is missing. dataset_diff_required catches each
+# table's diff error and reports SKIPPED while still returning success, so a
+# failed diff cannot fail this job. It is idempotent (CREATE OR REPLACE).
 #
-# Mirrors stages 0-1 of clinvar-gkm's src/scripts/run-release.sh.
+# variation_identity is the FULL rebuild, not variation_identity_incremental
+# (clinvar-gkm ADR 0016, issue #317). The incremental build carried the prior
+# release's rows forward with no check that the same transform produced them,
+# so a transform change left stale rows that the export delta could never see.
+# The full rebuild costs about a minute and 0.06 TiB more per release, and makes
+# the delta that variation_vrs_changed computes independent of the diff tables.
 stored_procedures = [
     "CALL `clinvar_ingest.dataset_preparation`({dataset});",
     "CALL `clinvar_ingest.temporal_data_collection`({release_date});",
     "CALL `clinvar_ingest.temporal_data_summation`();",
     "CALL `clinvar_ingest.tracker_report_update`();",
     "CALL `clinvar_ingest.dataset_diff_on`({release_date});",
-    "CALL `clinvar_ingest.variation_identity_incremental`({release_date}, false);",
+    "CALL `clinvar_ingest.variation_identity`({release_date}, false);",
 ]
 
 

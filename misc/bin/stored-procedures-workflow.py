@@ -192,7 +192,7 @@ for idx, row in enumerate(rows_to_ingest):
     try:
         # Resolve the current and baseline schemas the way the procedures
         # resolve them for themselves, via clinvar_ingest.schema_on. Every
-        # procedure below (dataset_diff_on, variation_identity_incremental,
+        # procedure below (dataset_diff_on, variation_identity,
         # variation_vrs_changed) takes only a date and writes into the schema it
         # resolves, while we thread final_dataset_id separately - two sources of
         # truth for one dataset. schema_on is ORDER BY release_date DESC LIMIT
@@ -230,23 +230,20 @@ for idx, row in enumerate(rows_to_ingest):
                 f"schema themselves, so they would write to a dataset this "
                 f"workflow does not read. Refusing to run them."
             )
-        # A release cannot be its own baseline. Currently unreachable -
-        # all_releases derives prev_release_date with LAG over DISTINCT dates,
-        # so same-date duplicate datasets collapse to one row - but it UNION
-        # ALLs the schema scan with historic_release_dates without deduping, so
-        # a historic date coinciding with a live release would produce
-        # prev_release_date == release_date. That would have dataset_diff_on
-        # diff a schema against itself into empty-but-present diff_* tables,
-        # which is exactly the state variation_identity_build's existence-only
-        # guard reads as "incremental is safe": it would then rebuild
-        # variation_identity from itself and leave the release never updated,
-        # with a 0-row delta exported and every step reporting success.
+        # A release cannot be its own baseline. Not reachable today:
+        # all_releases derives prev_release_date with LAG over dates it
+        # de-duplicates with UNION DISTINCT (clinvar-ingest-bq-tools #44). If
+        # it ever happened, dataset_diff_on would diff a schema against itself
+        # into empty-but-present diff_* tables, which clinvar-gkm's downstream
+        # gkm_* procedures would read as "nothing changed", and
+        # variation_vrs_changed would export a 0-row delta, with every step
+        # reporting success.
         if base_schema == cur_schema:
             raise ValueError(
                 f"clinvar_ingest.schema_on resolved the same schema "
                 f"'{cur_schema}' as both the current and the baseline release "
-                f"for {release_date}, so the incremental build would use this "
-                f"release as its own baseline and silently never update it. "
+                f"for {release_date}, so this release would be diffed against "
+                f"itself and silently report no changes. "
                 f"Check all_releases/historic_release_dates for a duplicate "
                 f"release date. Refusing to run the stored procedures."
             )
@@ -313,6 +310,11 @@ for idx, row in enumerate(rows_to_ingest):
     # (~0.3% of a weekly release) rather than the whole ~4.5M row snapshot.
     # vrs-python normalizes just the delta and the unchanged variations' VRS
     # results are carried forward when gkm_vrs is loaded.
+    #
+    # The table is fully rebuilt above, so this delta is found by comparing
+    # two independently built tables, not derived from the diff_* tables: a
+    # variation_identity transform change, or a diff that missed a change,
+    # still shows up here as changed rows (clinvar-gkm ADR 0016).
     #
     # These calls live here rather than in the stored_procedures list on
     # purpose: they are part of the export deliverable, so a failure is handled
