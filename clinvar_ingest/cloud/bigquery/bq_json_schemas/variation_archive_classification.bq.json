@@ -1,5 +1,9 @@
 [
   {
+    "name": "release_date",
+    "type": "DATE"
+  },
+  {
     "name": "vcv_id",
     "type": "STRING"
   },
