@@ -90,6 +90,20 @@ flowchart TB
 - The job runs as the pipeline's service account, `clinvar-ingest-pipeline@clingen-dev`, which writes the table through its access to its own project. Nothing in the pipeline writes to `clingen-dx`.
 - The `clinvar_submitter` dataset and its one read grant, to the function's service account `clinvarscv-runtime@clingen-dx`, are managed in the ClinGen architecture repo's Terraform (`terraform/dev/bigquery.tf`). If step 06 fails, the release's stored procedures step fails, and ClinVarSCV keeps serving the last table written.
 
+# Checking the stored procedure calls
+
+The procedures the job calls are deployed from clinvar-ingest-bq-tools and clinvar-gkm, not with this repository's releases. So a procedure can be renamed, or take different arguments, while the job's calls stay the same.
+
+Before it claims any release, the job dry-runs each call on its own. Dry runs are free, and they check that each procedure exists and takes the arguments given. If BigQuery rejects a call, the job posts a Slack message naming it and stops without claiming anything; the next scheduled run checks again. The calls are checked one at a time because a dry run of the whole script checks only its first `CALL`.
+
+To run the same check by hand, before publishing a release that changes the calls or after deploying a procedure they use:
+
+```
+python misc/bin/check-stored-procedure-calls.py [--project clingen-dev] [--dataset <release dataset>]
+```
+
+The job calls `tracker_report_update_release(<dataset>)` so that the GenomeConnect tracker report is built from the release being processed (#319). `tracker_report_update()` built it from the newest dataset that exists. During a backlog, that is a later release whose `scv_summary` is not built yet.
+
 # variation_identity and its export
 
 After `dataset_preparation` and the temporal and tracker procedures, the stored procedures job runs two procedures from [clinvar-gkm](https://github.com/clingen-data-model/clinvar-gkm/tree/main/src/procedures) on the release:

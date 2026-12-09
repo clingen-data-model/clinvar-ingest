@@ -11,7 +11,7 @@ from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
 from clinvar_ingest.cloud.bigquery import diff_tables, gene_reference, processing_history
-from clinvar_ingest.cloud.bigquery.stored_procedures import execute_all
+from clinvar_ingest.cloud.bigquery.stored_procedures import check_calls, execute_all
 from clinvar_ingest.config import get_stored_procedures_env
 from clinvar_ingest.slack import send_slack_message
 from clinvar_ingest.utils import ClinVarIngestFileFormat
@@ -110,6 +110,32 @@ except Exception as e:
     )
     _logger.warning(msg)
     send_slack_message(msg)
+
+# Check that BigQuery accepts every stored procedure call before any release is claimed.
+# The procedures are deployed from clinvar-ingest-bq-tools and clinvar-gkm, so one can
+# be renamed or change its arguments while this job's calls stay the same (issue #319).
+# Found here, nothing has been claimed, and the next scheduled run checks again. Found
+# by execute_all, the script fails after dataset_preparation has changed the dataset,
+# and the claimed release blocks every later run until processing_history is cleared.
+first_pending = rows_needing_sp_run[0]
+rejected_calls = check_calls(
+    client=_get_bq_client(),
+    project_id=env.bq_dest_project,
+    release_date=first_pending["release_date"],
+    dataset=first_pending["final_dataset_id"],
+)
+if rejected_calls:
+    rejected_list = "; ".join(f"{call} -> {error}" for call, error in rejected_calls.items())
+    msg = (
+        f"BigQuery rejected {len(rejected_calls)} of the stored procedure calls in a dry run "
+        f"(release_tag={env.release_tag}): {rejected_list}. Stopping before claiming any release; "
+        f"the next scheduled run checks again. Usually a procedure was deployed with a new name or "
+        f"arguments without the matching change to clinvar_ingest/cloud/bigquery/stored_procedures.py "
+        f"being released, or the reverse."
+    )
+    _logger.error(msg)
+    send_slack_message(msg)
+    sys.exit(1)
 
 # update processing_history.bq_ingest_started for ALL processing_history_view
 rows_to_ingest = []

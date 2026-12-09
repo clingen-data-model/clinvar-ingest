@@ -4,6 +4,7 @@ Functions for executing stored procedures in bigquery.
 
 import logging
 
+from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import bigquery
 from google.cloud.bigquery.table import RowIterator
 
@@ -36,6 +37,12 @@ _logger = logging.getLogger("clinvar_ingest")
 # this job. stored-procedures-workflow.py then checks the tables and posts a Slack
 # warning for any that are missing or were not rebuilt (clinvar-gkm ADR 0017).
 #
+# tracker_report_update_release builds the GenomeConnect tracker report from this
+# release (issue #319). tracker_report_update() built it from the newest dataset that
+# exists, which during a backlog is a later release whose scv_summary is not built yet.
+# It is a separate procedure in clinvar-ingest-bq-tools, not a new argument, because
+# BigQuery cannot overload a procedure; see check_calls for how a mismatch is caught.
+#
 # variation_identity is the FULL rebuild, not variation_identity_incremental
 # (clinvar-gkm ADR 0016, issue #317). The incremental build carried the prior
 # release's rows forward with no check that the same transform produced them,
@@ -46,10 +53,44 @@ stored_procedures = [
     "CALL `clinvar_ingest.dataset_preparation`({dataset});",
     "CALL `clinvar_ingest.temporal_data_collection`({release_date});",
     "CALL `clinvar_ingest.temporal_data_summation`();",
-    "CALL `clinvar_ingest.tracker_report_update`({dataset});",
+    "CALL `clinvar_ingest.tracker_report_update_release`({dataset});",
     "CALL `clinvar_ingest.dataset_diff_on`({release_date});",
     "CALL `clinvar_ingest.variation_identity`({release_date}, false);",
 ]
+
+
+def render(release_date: str | None, dataset: str) -> list[str]:
+    """The stored procedure calls for one release, with its date and dataset filled in.
+
+    :param release_date: yyyy-mm-dd, or None to use the BQ `CURRENT_DATE()`
+    :param dataset: the release dataset, e.g. clinvar_2026_12_06_v2_7_2
+    """
+    as_of_date = "CURRENT_DATE()" if release_date is None else f"'{release_date}'"
+    dataset_str = f"'{dataset}'"
+    return [query.format(release_date=as_of_date, dataset=dataset_str) for query in stored_procedures]
+
+
+def check_calls(client: bigquery.Client, project_id: str, release_date: str | None, dataset: str) -> dict[str, str]:
+    """Dry-run each stored procedure call on its own, and return {call: BigQuery's error}
+    for each one BigQuery rejects. Empty when every call is accepted.
+
+    The procedures are deployed from clinvar-ingest-bq-tools and clinvar-gkm, apart from
+    this job's releases, so a procedure's name or arguments can change without these
+    calls changing. A dry run is free and checks that each called procedure exists and
+    takes the arguments given; it does not run them or check what they do.
+
+    Each call is dry-run separately because a dry run of the whole script checks only
+    its first CALL: BigQuery accepts a script whose later CALLs pass the wrong number
+    of arguments.
+    """
+    job_config = bigquery.QueryJobConfig(dry_run=True, use_query_cache=False)
+    rejected = {}
+    for call in render(release_date, dataset):
+        try:
+            client.query(call, project=project_id, job_config=job_config)
+        except GoogleAPICallError as e:
+            rejected[call] = e.errors[0].get("message", str(e)) if e.errors else str(e)
+    return rejected
 
 
 def execute_each(client: bigquery.Client, project_id: str, release_date: str | None, dataset: str) -> list[RowIterator]:
@@ -60,11 +101,8 @@ def execute_each(client: bigquery.Client, project_id: str, release_date: str | N
     :param project_id: project id
     :param release_date: yyyy_mm_dd, the yyyy_mm_dd formatted date or None to use the BQ `CURRENT_DATE()`
     """
-    as_of_date = "CURRENT_DATE()" if release_date is None else f"'{release_date}'"
-    dataset_str = f"'{dataset}'"
     results = []
-    for query in stored_procedures:
-        query_with_args = query.format(release_date=as_of_date, dataset=dataset_str)
+    for query_with_args in render(release_date, dataset):
         try:
             logging.info(f"Executing stored procedure: {query_with_args}")
             job = client.query(query_with_args, project=project_id)
@@ -86,10 +124,7 @@ def execute_all(client: bigquery.Client, project_id: str, release_date: str | No
     :param project_id: project id
     :param release_date: yyyy_mm_dd, the yyyy_mm_dd formatted date or None to use the BQ `CURRENT_DATE()`
     """
-    as_of_date = "CURRENT_DATE()" if release_date is None else f"'{release_date}'"
-    dataset_str = f"'{dataset}'"
-    query_with_args = [query.format(release_date=as_of_date, dataset=dataset_str) for query in stored_procedures]
-    query = "\n".join(query_with_args)
+    query = "\n".join(render(release_date, dataset))
     _logger.info(f"Executing stored procedures via query: {query}")
     try:
         job = client.query(query, project=project_id)
