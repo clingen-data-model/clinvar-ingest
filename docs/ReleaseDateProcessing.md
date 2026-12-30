@@ -4,7 +4,7 @@
 
 The ClinVar ingest pipeline consists of automatically detecting and consuming
 ClinVar VCV and RCV releases from the ClinVar FTP site into a single BigQuery dataset. 
-ClinVar will generally release the VCV and RCV files within a day of each other, but 
+ClinVar will generally release the VCV and RCV files within two days of each other, but 
 most often the files are released on the same day.
 
 The pipline has four distinct phases: 1) VCV file processing, 2) RCV file processing, 3)
@@ -45,15 +45,15 @@ actual JSON records that have been parsed into individual table types are stored
 
 The BQ ingest portion of the pipeline determines which VCV and RCV files to pair into a
 single BQ dataset. This determination is made based of the individual release dates that
-are within a single day of each other. The JSON files from the paired VCV and RCV files
+are at most two days apart (`MAX_RELEASE_DATE_GAP_DAYS`). The JSON files from the paired VCV and RCV files
 are ingested into external then internal BQ tables. The dataset name is determined from 
 the VCV file internal release date. For example, if the VCV file has an internal release
 date of "2024-10-26" and the RCV file has an internal release date of "2024-10-25", the
 BQ dataset name will be "clinvar_2024_10_26_<release_version>."
 
-Though rare, there may be occasion where the VCV and RCV files are released more than a day apart.
+Though rare, there may be occasion where the VCV and RCV files are released more than two days apart.
 For those instances, the "clinvar_ingest.processing_history" table will need to be manually
-updated to change the RCV release date to be one day apart from the VCV release date
+updated to change the RCV release date to be at most two days apart from the VCV release date
 so that the BQ ingest portion of the pipeline runs properly.
 
 **Reprocessing Files**
