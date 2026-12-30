@@ -3,7 +3,7 @@ import pathlib
 from typing import Annotated, Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 _dotenv_env = os.environ.get("DOTENV_ENV", "dev")
 _dotenv_values = dotenv_values(pathlib.Path(__file__).parent / f".{_dotenv_env}.env")
@@ -30,7 +30,7 @@ class Env(BaseModel):
 class BaseEnv(Env):
     bq_dest_project: str
     bq_meta_dataset: str
-    slack_token: str | None
+    slack_token: SecretStr | None
     slack_channel: str
     location: str
     release_tag: str
