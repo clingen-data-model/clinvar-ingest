@@ -19,7 +19,7 @@ def send_slack_message(message: str) -> None:
         resp = requests.post(
             slack_url,
             json=data,
-            headers={"Authorization": f"Bearer {app_env.slack_token}"},
+            headers={"Authorization": f"Bearer {app_env.slack_token.get_secret_value()}"},
             timeout=60,
         )
         if not resp.json()["ok"]:
