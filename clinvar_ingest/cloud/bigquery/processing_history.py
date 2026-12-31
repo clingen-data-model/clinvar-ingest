@@ -17,6 +17,11 @@ from clinvar_ingest.utils import ClinVarIngestFileFormat
 
 _logger = logging.getLogger("clinvar_ingest")
 
+# ClinVar's weekly VCV and RCV files are paired when their release dates are at most this
+# many days apart; the VCV date is the release date. ClinVar's releases can be as little as
+# 5 days apart, so a gap of 3 or more could pair a file with a neighbouring release.
+MAX_RELEASE_DATE_GAP_DAYS = 2
+
 
 def _dump_fn(val):
     if isinstance(val, PurePath):
@@ -58,7 +63,7 @@ def ensure_history_view_exists(
 ):
     """
     Creates the view of the processing history table linking
-    VCV, RCV processing events within a day of each other,
+    VCV, RCV processing events within MAX_RELEASE_DATE_GAP_DAYS of each other,
     along with subsequent BQ Ingest and Stored procedures
     processing steps (the latter two may not have run yet).
 
@@ -123,21 +128,21 @@ def ensure_history_view_exists(
     INNER JOIN
     (SELECT * FROM `{processing_history_table}` WHERE file_type = "rcv") rcv
     ON (
-        vcv.xml_release_date >= DATE_SUB(rcv.xml_release_date, INTERVAL 1 DAY)
+        vcv.xml_release_date >= DATE_SUB(rcv.xml_release_date, INTERVAL {MAX_RELEASE_DATE_GAP_DAYS} DAY)
         AND
-        vcv.xml_release_date <= DATE_ADD(rcv.xml_release_date, INTERVAL 1 DAY)
+        vcv.xml_release_date <= DATE_ADD(rcv.xml_release_date, INTERVAL {MAX_RELEASE_DATE_GAP_DAYS} DAY)
     )
     AND vcv.pipeline_version = rcv.pipeline_version
     LEFT JOIN
     (SELECT * FROM `{processing_history_table}` WHERE file_type = "bq") bq
     ON (
-        bq.release_date >= DATE_SUB(vcv.xml_release_date, INTERVAL 1 DAY)
+        bq.release_date >= DATE_SUB(vcv.xml_release_date, INTERVAL {MAX_RELEASE_DATE_GAP_DAYS} DAY)
         AND
-        bq.release_date <= DATE_ADD(vcv.xml_release_date, INTERVAL 1 DAY)
+        bq.release_date <= DATE_ADD(vcv.xml_release_date, INTERVAL {MAX_RELEASE_DATE_GAP_DAYS} DAY)
         AND
-        bq.release_date >= DATE_SUB(rcv.xml_release_date, INTERVAL 1 DAY)
+        bq.release_date >= DATE_SUB(rcv.xml_release_date, INTERVAL {MAX_RELEASE_DATE_GAP_DAYS} DAY)
         AND
-        bq.release_date <= DATE_ADD(rcv.xml_release_date, INTERVAL 1 DAY)
+        bq.release_date <= DATE_ADD(rcv.xml_release_date, INTERVAL {MAX_RELEASE_DATE_GAP_DAYS} DAY)
     )
     LEFT JOIN
     (SELECT * FROM `{processing_history_table}` WHERE file_type = "sp") sp
@@ -565,7 +570,7 @@ def read_processing_history_entries(
 ) -> google.cloud.bigquery.table.RowIterator:
     """
     Reads the pairwise view of the processing history table linking
-    VCV and RCV processing events within a day of each other.
+    VCV and RCV processing events within MAX_RELEASE_DATE_GAP_DAYS of each other.
     Used downstream during the ingest to bigquery step.
     """
     if client is None:
@@ -599,7 +604,7 @@ def processed_entries_ready_for_bq_ingest(
 ) -> google.cloud.bigquery.table.RowIterator:
     """
     Reads the pairwise view of the processing history table linking
-    VCV and RCV processing events within a day of each other, and
+    VCV and RCV processing events within MAX_RELEASE_DATE_GAP_DAYS of each other, and
     returns those which have finished vcv/rcv ingest processing but have not
     yet run bq ingest against them.
     """
@@ -641,7 +646,7 @@ def processed_entries_ready_for_sp_processing(
 ) -> google.cloud.bigquery.table.RowIterator:
     """
     Reads the pairwise view of the processing history table linking
-    VCV and RCV processing events within a day of each other, and
+    VCV and RCV processing events within MAX_RELEASE_DATE_GAP_DAYS of each other, and
     returns those which have finished bq ingest processing but have not
     yet had stored procedures (sp) executed against them.
     """
